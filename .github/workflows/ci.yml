@@ -152,7 +152,25 @@ jobs:
 
           # The workflow itself, the lockfiles and the shared Python tooling
           # can change what any job does, so they count as touching both.
-          if echo "${FILES}" | grep -qE '^(\.github/workflows/|backend/(app|tests|pyproject\.toml|uv\.lock|Dockerfile)|tools/.*\.py|render\.yaml|docker-compose\.yml)'; then
+          #
+          # The `backend/` list is every path the backend job reads, and a
+          # path missing from it is a PR whose change no test ever sees.
+          # Besides `app` (which holds the suite, in `app/tests/`), the
+          # manifests and the Dockerfile — and `tests`, which does not exist
+          # but which pytest, having no `testpaths`, would collect if it did:
+          #   config.toml       every audio threshold `analyze()` runs on,
+          #                     loaded by `app/services/audio_config.py`; the
+          #                     threshold regression tests are its tests
+          #   modal_app.py      linted by ruff, read as source by
+          #                     `test_worker_image.py`
+          #   scripts/          linted by ruff; `test_rerun.py` runs
+          #                     `rerun_analyses.py`
+          #   tuning_dashboard/ imported by `test_cli.py` and
+          #                     `test_tuning_dashboard.py`, templates included
+          #   .python-version   the interpreter `uv sync` resolves
+          # Missing from this list until 2026-12-01 for all five, so a PR that
+          # retuned a threshold skipped the tests that hold the thresholds.
+          if echo "${FILES}" | grep -qE '^(\.github/workflows/|backend/(app|tests|config\.toml|modal_app\.py|scripts/|tuning_dashboard/|pyproject\.toml|uv\.lock|Dockerfile|\.python-version)|tools/.*\.py|render\.yaml|docker-compose\.yml)'; then
             BACKEND=true
           else
             BACKEND=false
