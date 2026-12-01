@@ -125,3 +125,6 @@ tools/scan-bench.html
 # Not a credential file — a map. Kept out of the tree so the published
 # repository does not name the live services by default.
 LOCAL_NOTES.md
+
+# The Rust extension's build output (backend/native).
+backend/native/target/

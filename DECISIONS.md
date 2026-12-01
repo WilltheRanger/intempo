@@ -1,5 +1,65 @@
 # InTempo Decisions
 
+## 2026-12-01 — The pitch-mismatch matrix is filled in Rust, optionally, bit-identical to the Python
+
+**Context:** Asked to move some of the backend to Rust. `analyze()` was profiled
+first, on synthetic takes, to find where Rust could pay. On a five-minute take
+(600 notes) it spent 9.0 s. Most of that was already compiled: YIN's pitch track
+(3.3 s) and the per-onset spectrograms (2 s) are FFTs in C, the DTW is librosa's
+numba, and the note chain's DP is row-wise numpy (11 ms). One part was Python
+doing arithmetic one number at a time. `pitch_evidence.mismatch` filled an
+attacks × notes matrix cell by cell: 1.8 million calls an analysis, and the
+count grows with the square of the take.
+
+**Decision:** That loop, and only that loop, is a Rust extension
+(`backend/native`, PyO3 + maturin), installed by the backend's `native` extra.
+`pitch_evidence._mismatch_cells` stays as the reference implementation and runs
+wherever the extension is not importable. The two are held equal **bit for
+bit**, not to a tolerance. Every threshold in `config.toml` was tuned against
+these numbers, and a cost that moves in its last bit can tip a tie in the note
+chain. That is possible because each cell is at most a comparison chain, a
+subtraction and a division in `f64`. The thresholds are passed into the kernel
+as arguments rather than written in Rust a second time. The API image builds the
+wheel in a separate stage and fails its build if the module does not import.
+
+Measured with the same take through both paths (`analyze()` output identical
+in every case):
+
+    take           Python    Rust     saved
+    100 notes      0.94 s    0.96 s   noise
+    600 notes      6.48 s    5.87 s   0.61 s  (9%)
+    1500 notes    21.10 s   15.66 s   5.44 s  (26%)
+
+The kernel alone is 35× the Python loop (76 ms → 2.1 ms at 600 × 600).
+
+**Alternatives considered:**
+- *Port `heard_after` and `heights_at` too*, the per-attack loops that build
+  the kernel's inputs. They cost 15 ms and 9 ms at the same size. Matching them
+  exactly would mean reproducing numpy's pairwise float32 summation over
+  F-ordered chroma and its `argsort` tie order, which vary by numpy build and
+  CPU. Not worth a threshold moving for.
+- *Port the onset detection or YIN.* They are the largest share of the time,
+  but they are already C FFTs, so the gain is small. Rust would also have to
+  reproduce librosa's numbers or every tuned threshold would need re-tuning.
+- *Vectorise the loop in numpy instead.* That would also be exact, and would
+  have reached every host with no toolchain. Rust was what was asked for. The
+  Python stayed a plain loop because it is the specification the kernel is
+  checked against.
+- *Make the extension required.* That would mean one implementation instead of
+  two. But the Modal image, where analysis may run in production, has no Rust
+  toolchain, and changing it could not be tested from the session that made
+  this. Optional means a host without the extension is slower, never different.
+
+**Trade-offs accepted:** Two implementations of one rule.
+`test_native_kernel.py` is what keeps them one rule: random inputs, every
+boundary hit exactly, a full `analyze()` both ways, and a hard failure in CI if
+the extension did not build. Planted mutations in the kernel fail it. The two
+that pass, `<`/`<=` at the ends of the semitone ramp, are equivalent, because
+the ramp meets both edges exactly. The API image's build is longer by a Rust
+toolchain pull and a compile, about a minute. **The Modal image does not have
+the kernel yet**, so wherever `ANALYSIS_RUNTIME=modal`, production analysis
+still runs the Python.
+
 ## 2026-10-24 — The browser revalidates the Library listing; the API confirms it without the notation
 
 **Context:** The Library refetches `GET /v1/scores` on every launch, and that

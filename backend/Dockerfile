@@ -4,6 +4,31 @@
 # removed with the engine: measured against the fixtures it found fewer
 # measures than the vision model already found, and it wanted a 2 GB host to do
 # it. See DECISIONS.md, 2026-08-25.
+
+# ---- The compiled kernel, built here and shipped as a wheel -----------------
+#
+# `native/` is a Rust extension that fills the pitch-mismatch matrix the note
+# chain pairs attacks by — on a five-minute take, 1.8 million Python calls an
+# analysis. It is built in a stage of its own so the toolchain (about a
+# gigabyte) never reaches the image that serves. Same base as the stage below,
+# so the wheel is built against the glibc it will run on.
+#
+# The toolchain is copied out of the official image at an exact version rather
+# than fetched with `curl | sh`, so a rebuild cannot pick up a different
+# compiler. `gcc` is the linker rustc calls.
+FROM python:3.12-slim AS native
+COPY --from=ghcr.io/astral-sh/uv:0.11.7 /uv /usr/local/bin/
+COPY --from=rust:1.97.0-slim /usr/local/rustup /usr/local/rustup
+COPY --from=rust:1.97.0-slim /usr/local/cargo /usr/local/cargo
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY native /native
+RUN uv build --wheel --out-dir /wheels /native
+
 FROM python:3.12-slim
 
 # **`MALLOC_ARENA_MAX=2` is a memory setting, and this service ran out of
@@ -39,6 +64,18 @@ WORKDIR /app
 
 COPY pyproject.toml uv.lock* ./
 RUN uv sync --frozen --no-install-project --no-dev || uv sync --no-install-project --no-dev
+
+# The kernel, from the stage above. `--no-deps` because its one dependency,
+# numpy, is already here at the version `uv.lock` names.
+#
+# **And then imported, so a broken wheel fails the build.** `pitch_evidence`
+# falls back to Python when the import fails, which is right on a machine that
+# never built it and wrong here: an image that silently lost the kernel would
+# pass every health check and just take seconds longer on every long take.
+COPY --from=native /wheels /tmp/wheels
+RUN uv pip install --system --no-deps /tmp/wheels/*.whl \
+    && rm -rf /tmp/wheels \
+    && python -c "import intempo_native"
 
 COPY app ./app
 

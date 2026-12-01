@@ -1,0 +1,35 @@
+# The backend's compiled kernels, as a Python extension module.
+#
+# Optional: the backend lists it under the `native` extra, and
+# `pitch_evidence` falls back to its own Python when it is not importable. See
+# `src/lib.rs` for what is in it and why, and DECISIONS.md (2026-12-01) for why
+# it is optional rather than required.
+#
+# The version is static on purpose: uv reads a path dependency's metadata
+# without building it only when nothing in `[project]` is dynamic, so
+# `uv lock` on a machine with no Rust toolchain still works.
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "intempo-native"
+version = "0.1.0"
+description = "InTempo's compiled analysis kernels."
+requires-python = ">=3.12"
+dependencies = ["numpy>=2"]
+
+[tool.maturin]
+# Here rather than in Cargo.toml, so `cargo test` can still link libpython.
+features = ["pyo3/extension-module"]
+
+# uv caches a built path dependency and rebuilds it only when one of these
+# changes. Without the Rust sources here, editing `lib.rs` and re-syncing
+# would keep running the old kernel.
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "Cargo.lock" },
+    { file = "src/**/*.rs" },
+]

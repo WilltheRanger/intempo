@@ -1,0 +1,7 @@
+# The build context is this directory, and the image copies only what it names
+# — but Docker sends the whole context first. Without this a local build ships
+# the virtualenv and the Rust build cache to the daemon, gigabytes of it, and
+# `COPY native` would carry a host-built `target/` into the build stage.
+.venv
+native/target
+**/__pycache__

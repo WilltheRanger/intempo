@@ -46,10 +46,22 @@ they came from in `TUNING_LOG.md`.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 
 import numpy as np
+
+try:
+    # The compiled copy of `_mismatch_cells` (`backend/native`). Optional: the
+    # `native` extra installs it, and where it is absent the Python below runs
+    # instead and gives the same numbers.
+    from intempo_native import pitch_mismatch as _native_pitch_mismatch
+except ImportError:
+    _native_pitch_mismatch = None
+
+#: Whether `mismatch` is filled by the compiled kernel on this machine.
+NATIVE_KERNEL = _native_pitch_mismatch is not None
 
 #: 11.6 ms between frames at the pipeline's 22.05 kHz: a sixteenth at 144 BPM
 #: is nine frames long, which is what the listening window below needs.
@@ -261,14 +273,16 @@ _OTHER_NOTE_ST = 1.4
 _OCTAVE_AWAY = 0.5
 
 
-def _height_mismatch(heard: float, sounding: float) -> float:
+def _height_mismatch(
+    heard: float, sounding: float, in_tune: float, other_note: float, octave_away: float
+) -> float:
     d = abs(heard - sounding)
-    if d <= _IN_TUNE_ST:
+    if d <= in_tune:
         return 0.0
-    if abs(d - 12.0) <= _IN_TUNE_ST:
-        return _OCTAVE_AWAY
-    if d < _OTHER_NOTE_ST:
-        return (d - _IN_TUNE_ST) / (_OTHER_NOTE_ST - _IN_TUNE_ST)
+    if abs(d - 12.0) <= in_tune:
+        return octave_away
+    if d < other_note:
+        return (d - in_tune) / (other_note - in_tune)
     return 1.0
 
 
@@ -300,19 +314,101 @@ def mismatch(
     """
     attacks_s = np.asarray(attacks_s, dtype=float)
     heard = heard_after(frames, sr, attacks_s, steady=steady)
-    heights = heights_at(track, sr, attacks_s) if track is not None else None
-    classes = [_sounding_class(p, transpose) for p in written]
-    sounding = [None if m is None else m + transpose for m in (midi(p) for p in written)]
-    out = np.full((len(heard), len(classes)), 0.5)
+    heights = (
+        heights_at(track, sr, attacks_s)
+        if track is not None
+        else np.full(attacks_s.size, np.nan)
+    )
+    n = len(heard)
+    relative = np.zeros((n, 12))
+    has_window = np.zeros(n, dtype=bool)
     for i, h in enumerate(heard):
-        if not h.relative:
+        if h.relative:
+            relative[i] = h.relative
+            has_window[i] = True
+    pitched = (
+        (np.array([h.pitch_class is not None for h in heard], dtype=bool) & np.isfinite(heights))
+        if track is not None
+        else np.zeros(n, dtype=bool)
+    )
+    classes = np.array(
+        [-1 if c is None else c for c in (_sounding_class(p, transpose) for p in written)],
+        dtype=np.int64,
+    )
+    sounding = np.array(
+        [np.nan if m is None else float(m + transpose) for m in (midi(p) for p in written)],
+        dtype=float,
+    )
+    fill = _native_pitch_mismatch or _mismatch_cells
+    return fill(
+        relative,
+        has_window,
+        pitched,
+        heights,
+        classes,
+        sounding,
+        _IN_TUNE_ST,
+        _OTHER_NOTE_ST,
+        _OCTAVE_AWAY,
+        _NOTHING_TO_COMPARE,
+    )
+
+
+#: What a cell holds where there is nothing to compare: a written note with no
+#: pitch, or an attack with no window to listen in.
+_NOTHING_TO_COMPARE = 0.5
+
+
+def _mismatch_cells(
+    relative: np.ndarray,
+    has_window: np.ndarray,
+    pitched: np.ndarray,
+    heights: np.ndarray,
+    classes: np.ndarray,
+    sounding: np.ndarray,
+    in_tune: float,
+    other_note: float,
+    octave_away: float,
+    nothing: float,
+) -> np.ndarray:
+    """The matrix `mismatch` returns, from its inputs laid out flat.
+
+    One row per attack: `relative` (each class's energy after it, as a fraction
+    of the strongest — `Heard.relative`), `has_window` (whether it had one),
+    `pitched` (whether it is compared by height) and `heights` (`heights_at`).
+    One column per note: `classes` (its sounding class, -1 for none) and
+    `sounding` (its sounding MIDI number, NaN for none). The four numbers are
+    this module's thresholds, passed in so the compiled copy cannot drift from
+    them.
+
+    **The reference implementation.** `intempo_native.pitch_mismatch`
+    (`backend/native`) computes exactly this — the same cases, the same `f64`
+    operations — and is used instead when it is installed, because at 600
+    notes this loop is 1.8 million Python calls an analysis.
+    `test_native_kernel.py` holds the two equal cell for cell. A change here is
+    a change there.
+    """
+    out = np.full((has_window.size, classes.size), nothing)
+    # As Python floats and bools up front: indexing an array once per cell
+    # costs more than the arithmetic, and this is what runs wherever the
+    # compiled copy is not installed.
+    notes = list(zip(classes.tolist(), sounding.tolist(), strict=True))
+    for i, (listened, by_height, height, rel) in enumerate(
+        zip(
+            has_window.tolist(),
+            pitched.tolist(),
+            heights.tolist(),
+            relative.tolist(),
+            strict=True,
+        )
+    ):
+        if not listened:
             continue
-        pitched = heights is not None and h.pitch_class is not None and np.isfinite(heights[i])
-        for j, c in enumerate(classes):
-            if pitched and sounding[j] is not None:
-                out[i, j] = _height_mismatch(float(heights[i]), float(sounding[j]))
-            elif c is not None:
-                out[i, j] = 1.0 - h.relative[c]
+        for j, (c, sounds) in enumerate(notes):
+            if by_height and not math.isnan(sounds):
+                out[i, j] = _height_mismatch(height, sounds, in_tune, other_note, octave_away)
+            elif c >= 0:
+                out[i, j] = 1.0 - rel[c]
     return out
 
 

@@ -22,6 +22,19 @@ dependencies = [
     "uvicorn[standard]>=0.46.0",
 ]
 
+# **The compiled kernel, optional.** `backend/native` is a Rust extension that
+# fills `pitch_evidence.mismatch`'s matrix — the one part of an analysis that
+# was Python doing arithmetic a number at a time (see `native/src/lib.rs`).
+# `pitch_evidence` runs its own Python wherever this is not installed and gets
+# the same numbers, so an image without a Rust toolchain still works; it is
+# slower on a long take, not different. CI installs it (`--all-extras`) and
+# `test_native_kernel.py` holds the two equal. DECISIONS.md, 2026-12-01.
+[project.optional-dependencies]
+native = ["intempo-native"]
+
+[tool.uv.sources]
+intempo-native = { path = "native" }
+
 [dependency-groups]
 dev = [
     "cryptography>=47.0.0",

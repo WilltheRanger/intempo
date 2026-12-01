@@ -152,7 +152,12 @@ jobs:
 
           # The workflow itself, the lockfiles and the shared Python tooling
           # can change what any job does, so they count as touching both.
-          if echo "${FILES}" | grep -qE '^(\.github/workflows/|backend/(app|tests|pyproject\.toml|uv\.lock|Dockerfile)|tools/.*\.py|render\.yaml|docker-compose\.yml)'; then
+          #
+          # `backend/native` is the Rust kernel `pitch_evidence` calls. A change
+          # to it alone touches no Python, and the only thing that checks it
+          # still gives the Python's numbers is `test_native_kernel.py`, in the
+          # backend job — so it has to start that job.
+          if echo "${FILES}" | grep -qE '^(\.github/workflows/|backend/(app|tests|native|pyproject\.toml|uv\.lock|Dockerfile|\.dockerignore)|tools/.*\.py|render\.yaml|docker-compose\.yml)'; then
             BACKEND=true
           else
             BACKEND=false
