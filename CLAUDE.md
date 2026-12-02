@@ -430,3 +430,10 @@ becomes a diff nobody reviews.
 **When you learn something the hard way, it goes in `docs/subsystems.md`** —
 under the subsystem it belongs to. A rule belongs *here* only if it changes what
 a session does before it knows which subsystem it is touching.
+
+**Before any AWS work, read `docs/aws-starter-rules.md`.** The owner's AWS
+account is on the new AWS experience (a *project*, one Region, a managed IAM
+and spend limit), and that file is AWS's own guidance for it. It is kept out of
+this file for the reason above: it is needed on AWS work and nowhere else. Its
+`aws___*` documentation tools exist only where the AWS MCP server is configured,
+which is the owner's machine, not a session container.
